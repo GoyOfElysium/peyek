@@ -9,6 +9,7 @@ if (!supabaseUrl || !supabaseKey) {
 
 export const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: {
-    persistSession: false,
+    storage: window.sessionStorage,
+    persistSession: true,
   },
 })
