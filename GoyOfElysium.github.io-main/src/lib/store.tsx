@@ -66,6 +66,24 @@ interface Store {
 const Ctx = createContext<Store>(null!)
 export const useStore = () => useContext(Ctx)
 
+const saveClassToDb = (k: Klass) => {
+  supabase
+    .from('classes')
+    .upsert({ id: k.id, code: k.code, data: k, updated_at: new Date().toISOString() })
+    .then(({ error }) => {
+      if (error) console.error('Gagal simpan kelas ke Supabase:', error)
+    })
+}
+
+const saveProfileToDb = (id: string, name: string, email: string) => {
+  supabase
+    .from('profiles')
+    .upsert({ id, name, email })
+    .then(({ error }) => {
+      if (error) console.error('Gagal simpan profil ke Supabase:', error)
+    })
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>(() => ({
     users: seedUsers(),
@@ -81,11 +99,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   ref.current = state
 
   useEffect(() => {
+    const loadFromDb = async () => {
+      const [{ data: dbClasses }, { data: dbProfiles }] = await Promise.all([
+        supabase.from('classes').select('data'),
+        supabase.from('profiles').select('id, name, email'),
+      ])
+      setState((s) => {
+        let nextUsers = s.users
+        if (dbProfiles?.length) {
+          const map = new Map(s.users.map((u) => [u.id, u]))
+          for (const p of dbProfiles) {
+            if (!map.has(p.id)) map.set(p.id, { id: p.id, name: p.name, email: p.email, password: '' })
+          }
+          nextUsers = Array.from(map.values())
+        }
+        let nextClasses = s.classes
+        if (dbClasses?.length) {
+          const map = new Map(s.classes.map((c) => [c.id, c]))
+          for (const row of dbClasses) {
+            const k = row.data as Klass
+            if (k?.id) map.set(k.id, k)
+          }
+          nextClasses = Array.from(map.values())
+        }
+        return { ...s, users: nextUsers, classes: nextClasses }
+      })
+    }
+
     const syncUser = (sbUser: { id: string; email?: string } | null) => {
       if (!sbUser) return
       const email = sbUser.email ?? ''
       const local = email.split('@')[0].replace(/[._-]+/g, ' ')
       const name = local.replace(/\b\w/g, (c) => c.toUpperCase()) || 'Pengguna'
+      saveProfileToDb(sbUser.id, name, email)
       setState((s) => {
         const exists = s.users.some((u) => u.id === sbUser.id)
         const users = exists ? s.users : [...s.users, { id: sbUser.id, name, email, password: '' }]
@@ -98,9 +144,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       })
     }
 
+    loadFromDb()
     supabase.auth.getSession().then(({ data }) => syncUser(data.session?.user ?? null))
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) syncUser(session.user)
+      if (session?.user) {
+        syncUser(session.user)
+        loadFromDb()
+      }
     })
     return () => listener.subscription.unsubscribe()
   }, [])
@@ -119,7 +169,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const getProject = (cid: string, pid: string) => getClass(cid).projects.find((p) => p.id === pid)!
 
   const patchClass = (cid: string, fn: (k: Klass) => Klass) =>
-    set((s) => ({ ...s, classes: s.classes.map((k) => (k.id === cid ? fn(k) : k)) }))
+    set((s) => ({
+      ...s,
+      classes: s.classes.map((k) => {
+        if (k.id !== cid) return k
+        const updated = fn(k)
+        saveClassToDb(updated)
+        return updated
+      }),
+    }))
   const patchProject = (cid: string, pid: string, fn: (p: Project) => Project) =>
     patchClass(cid, (k) => ({ ...k, projects: k.projects.map((p) => (p.id === pid ? fn(p) : p)) }))
   const patchGroup = (cid: string, pid: string, gid: string, fn: (g: Group) => Group) =>
@@ -153,6 +211,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!error && data.user) {
         const local = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ')
         const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
+        saveProfileToDb(data.user.id, name, cleanEmail)
         set((s) => {
           const exists = s.users.some((x) => x.id === data.user!.id)
           const users = exists ? s.users : [...s.users, { id: data.user!.id, name, email: cleanEmail, password: '' }]
@@ -184,6 +243,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const local = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ')
       const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
+      saveProfileToDb(data.user.id, name, cleanEmail)
       const u: User = { id: data.user.id, name, email: cleanEmail, password: '' }
       set((s) => ({ ...s, users: [...s.users, u], currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
       toast('Akun berhasil dibuat di Supabase. Selamat datang!')
@@ -225,6 +285,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         id: uid('c'), name, semester, code, locked: false, archived: false,
         teacherId: cur(), evaluatorIds: [cur()], memberIds: [], announcements: [], projects: [],
       }
+      saveClassToDb(k)
       set((s) => ({ ...s, classes: [k, ...s.classes] }))
       toast(`Kelas "${name}" berhasil dibuat. Kode kelas: ${code}`)
       return k
