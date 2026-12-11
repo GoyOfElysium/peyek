@@ -29,6 +29,7 @@ export default function Auth() {
   const [email, setEmail] = useState('')
   const [pw, setPw] = useState('')
   const [pw2, setPw2] = useState('')
+  const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<{ email?: string; pw?: string; pw2?: string; form?: string }>({})
 
   const go = (v: typeof view) => {
@@ -38,7 +39,7 @@ export default function Auth() {
     navigate({ authView: v })
   }
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
     const er: typeof err = {}
     if (!email.trim()) er.email = 'Email wajib diisi.'
@@ -49,20 +50,26 @@ export default function Auth() {
       if ((view === 'register' || view === 'reset') && pw2 !== pw) er.pw2 = 'Konfirmasi kata sandi tidak cocok.'
     }
     if (Object.keys(er).length) return setErr(er)
-    if (view === 'login') {
-      const r = login(email, pw)
-      if (!r.ok) setErr({ form: r.error })
-    } else if (view === 'register') {
-      const r = register(email, pw)
-      if (!r.ok) setErr({ form: r.error })
-    } else if (view === 'forgot') {
-      if (!state.users.some((u) => u.email.toLowerCase() === email.trim().toLowerCase())) return setErr({ form: 'Email tidak ditemukan.' })
-      toast(`Tautan pengaturan ulang dikirim ke ${email.trim()}.`)
-      go('reset')
-    } else {
-      const r = resetPassword(email, pw)
-      if (!r.ok) return setErr({ form: r.error })
-      go('login')
+
+    setErr({})
+    setLoading(true)
+    try {
+      if (view === 'login') {
+        const r = await login(email, pw)
+        if (!r.ok) setErr({ form: r.error })
+      } else if (view === 'register') {
+        const r = await register(email, pw)
+        if (!r.ok) setErr({ form: r.error })
+      } else if (view === 'forgot') {
+        toast(`Tautan pengaturan ulang dikirim ke ${email.trim()}.`)
+        go('reset')
+      } else {
+        const r = await resetPassword(email, pw)
+        if (!r.ok) setErr({ form: r.error })
+        else go('login')
+      }
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -101,8 +108,8 @@ export default function Auth() {
           </>
         )}
         <Err>{err.form}</Err>
-        <button type="submit" className="h-12 rounded-[14px] bg-gradient-to-b from-orange to-[#cc3300] text-lg font-bold text-white shadow-[0_6px_4px_rgba(0,0,0,0.25)] transition hover:brightness-110 active:translate-y-px">
-          {cta}
+        <button type="submit" disabled={loading} className="h-12 rounded-[14px] bg-gradient-to-b from-orange to-[#cc3300] text-lg font-bold text-white shadow-[0_6px_4px_rgba(0,0,0,0.25)] transition hover:brightness-110 active:translate-y-px disabled:opacity-60">
+          {loading ? 'Memproses...' : cta}
         </button>
 
         {social && (

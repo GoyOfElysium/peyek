@@ -1,10 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   Announcement, FileRef, Group, Klass, LogEntry, Method, Nav, Notif, Project, Rubric,
   User, Kind, Role,
 } from './types'
 import { DEFAULT_RUBRIC, DARREN, WARGI, seedClasses, seedNotifs, seedUsers } from './data'
 import { MAX_FILE, calcTotal, genCode, todayStr, uid } from './utils'
+import { supabase } from './supabase'
 
 interface State {
   users: User[]
@@ -35,10 +36,10 @@ interface Store {
   toast: (msg: string, kind?: ToastItem['kind']) => void
   dismissToast: (id: string) => void
   navigate: (n: Partial<Nav>) => void
-  login: (email: string, pw: string) => Res
+  login: (email: string, pw: string) => Promise<Res>
   loginAs: (id: string) => void
-  register: (email: string, pw: string) => Res
-  resetPassword: (email: string, pw: string) => Res
+  register: (email: string, pw: string) => Promise<Res>
+  resetPassword: (email: string, pw: string) => Promise<Res>
   logout: () => void
   switchUser: (id: string) => void
   createClass: (name: string, semester: string) => Klass
@@ -78,6 +79,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const ref = useRef(state)
   ref.current = state
+
+  useEffect(() => {
+    const syncUser = (sbUser: { id: string; email?: string } | null) => {
+      if (!sbUser) return
+      const email = sbUser.email ?? ''
+      const local = email.split('@')[0].replace(/[._-]+/g, ' ')
+      const name = local.replace(/\b\w/g, (c) => c.toUpperCase()) || 'Pengguna'
+      setState((s) => {
+        const exists = s.users.some((u) => u.id === sbUser.id)
+        const users = exists ? s.users : [...s.users, { id: sbUser.id, name, email, password: '' }]
+        return {
+          ...s,
+          users,
+          currentUserId: sbUser.id,
+          nav: s.nav.page === 'auth' ? { ...s.nav, page: 'home' } : s.nav,
+        }
+      })
+    }
+
+    supabase.auth.getSession().then(({ data }) => syncUser(data.session?.user ?? null))
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) syncUser(session.user)
+    })
+    return () => listener.subscription.unsubscribe()
+  }, [])
 
   const toast = useCallback((msg: string, kind: ToastItem['kind'] = 'success') => {
     const id = uid('t')
@@ -121,39 +147,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     navigate: (n) => set((s) => ({ ...s, nav: { ...s.nav, ...n } })),
 
-    login: (email, pw) => {
-      const u = ref.current.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase())
-      if (!u) return fail('Akun dengan email tersebut tidak ditemukan.')
-      if (u.password !== pw) return fail('Kata sandi salah. Coba lagi.')
-      set((s) => ({ ...s, currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
-      toast(`Selamat datang kembali, ${u.name.split(' ')[0]}!`)
-      return ok
+    login: async (email, pw) => {
+      const cleanEmail = email.trim().toLowerCase()
+      const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password: pw })
+      if (!error && data.user) {
+        const local = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ')
+        const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
+        set((s) => {
+          const exists = s.users.some((x) => x.id === data.user!.id)
+          const users = exists ? s.users : [...s.users, { id: data.user!.id, name, email: cleanEmail, password: '' }]
+          return { ...s, users, currentUserId: data.user!.id, nav: { ...s.nav, page: 'home' } }
+        })
+        toast(`Selamat datang kembali, ${name.split(' ')[0]}!`)
+        return ok
+      }
+
+      const u = ref.current.users.find((x) => x.email.toLowerCase() === cleanEmail)
+      if (u && u.password === pw) {
+        set((s) => ({ ...s, currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
+        toast(`Selamat datang kembali, ${u.name.split(' ')[0]}!`)
+        return ok
+      }
+      return fail(error?.message === 'Invalid login credentials' ? 'Email atau kata sandi salah.' : (error?.message ?? 'Gagal masuk.'))
     },
+
     loginAs: (id) => {
       set((s) => ({ ...s, currentUserId: id, nav: { ...s.nav, page: 'home' } }))
       toast(`Masuk sebagai ${nameOf(id)}`)
     },
-    register: (email, pw) => {
-      if (ref.current.users.some((x) => x.email.toLowerCase() === email.trim().toLowerCase()))
-        return fail('Email sudah terdaftar. Silakan masuk.')
-      const local = email.split('@')[0].replace(/[._-]+/g, ' ')
+
+    register: async (email, pw) => {
+      const cleanEmail = email.trim().toLowerCase()
+      const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password: pw })
+      if (error) return fail(error.message)
+      if (!data.user) return fail('Gagal membuat akun.')
+
+      const local = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ')
       const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
-      const u: User = { id: uid('u'), name, email: email.trim(), password: pw }
+      const u: User = { id: data.user.id, name, email: cleanEmail, password: '' }
       set((s) => ({ ...s, users: [...s.users, u], currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
-      toast('Akun berhasil dibuat. Selamat datang!')
+      toast('Akun berhasil dibuat di Supabase. Selamat datang!')
       return ok
     },
-    resetPassword: (email, pw) => {
-      const u = ref.current.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase())
-      if (!u) return fail('Email tidak ditemukan.')
-      set((s) => ({ ...s, users: s.users.map((x) => (x.id === u.id ? { ...x, password: pw } : x)) }))
+
+    resetPassword: async (_email, pw) => {
+      const { error } = await supabase.auth.updateUser({ password: pw })
+      if (error) return fail(error.message)
       toast('Kata sandi berhasil diperbarui. Silakan masuk.')
       return ok
     },
+
     logout: () => {
+      supabase.auth.signOut()
       set((s) => ({ ...s, currentUserId: null, nav: { ...s.nav, page: 'auth', authView: 'login' } }))
       toast('Anda telah keluar.', 'info')
     },
+
     switchUser: (id) => {
       const s = ref.current
       const k = s.nav.classId ? s.classes.find((c) => c.id === s.nav.classId) : undefined
