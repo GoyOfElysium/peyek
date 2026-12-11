@@ -1,0 +1,137 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..900&display=swap');
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'DM Sans:Regular';
+  src: url('/fonts/DM_Sans-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'DM Sans:Medium';
+  src: url('https://static.figma.com/font/DMSans_opsz_wght__1') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'DM Sans:SemiBold';
+  src: url('https://static.figma.com/font/DMSans_opsz_wght__1') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'DM Sans:Bold';
+  src: url('https://static.figma.com/font/DMSans_opsz_wght__1') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'DM Sans:ExtraBold';
+  src: url('https://static.figma.com/font/DMSans_opsz_wght__1') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'DM Sans:Black';
+  src: url('https://static.figma.com/font/DMSans_opsz_wght__1') format('woff2');
+  font-weight: 900;
+  font-style: normal;
+}
+
+@theme {
+  --font-sans: 'DM Sans', 'DM Sans:Regular', ui-sans-serif, system-ui, sans-serif;
+  --color-blue: #0060ff;
+  --color-blue-deep: #0059e8;
+  --color-blue-soft: #edf2ff;
+  --color-blue-mid: #aec6ff;
+  --color-orange: #ff622e;
+  --color-orange-deep: #b32c00;
+  --color-orange-soft: #ffc5a8;
+  --color-green: #09de3e;
+  --color-green-deep: #00a82a;
+  --color-navy: #213d7c;
+  --color-ink: #242d43;
+  --color-ink-2: #18243b;
+  --color-muted: #657087;
+  --color-line: #e5eaf1;
+  --color-canvas: #f4f4f4;
+  --color-danger: #eb4335;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+  body {
+    font-family: var(--font-sans);
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  ::selection {
+    background: #aec6ff;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.anim-pop {
+  animation: pop-in 0.22s ease-out both;
+}
+.anim-fade {
+  animation: fade-in 0.2s ease-out both;
+}
+.anim-slide {
+  animation: slide-in 0.35s ease-out both;
+}
+@keyframes spin-roulette {
+  0% {
+    transform: rotate(0);
+  }
+  100% {
+    transform: rotate(720deg);
+  }
+}

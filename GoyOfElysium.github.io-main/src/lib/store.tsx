@@ -1,0 +1,379 @@
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import type {
+  Announcement, FileRef, Group, Klass, LogEntry, Method, Nav, Notif, Project, Rubric,
+  User, Kind, Role,
+} from './types'
+import { DEFAULT_RUBRIC, DARREN, WARGI, seedClasses, seedNotifs, seedUsers } from './data'
+import { MAX_FILE, calcTotal, genCode, todayStr, uid } from './utils'
+
+interface State {
+  users: User[]
+  currentUserId: string | null
+  classes: Klass[]
+  notifs: Notif[]
+  folders: string[]
+  classFolders: Record<string, string>
+  nav: Nav
+}
+export interface ToastItem {
+  id: string
+  msg: string
+  kind: 'success' | 'error' | 'info'
+}
+type Res = { ok: boolean; error?: string }
+const ok: Res = { ok: true }
+const fail = (error: string): Res => ({ ok: false, error })
+
+interface Store {
+  state: State
+  user: User | null
+  userOf: (id: string) => User | undefined
+  nameOf: (id: string) => string
+  myClasses: Klass[]
+  roleIn: (k: Klass) => Role
+  toasts: ToastItem[]
+  toast: (msg: string, kind?: ToastItem['kind']) => void
+  dismissToast: (id: string) => void
+  navigate: (n: Partial<Nav>) => void
+  login: (email: string, pw: string) => Res
+  loginAs: (id: string) => void
+  register: (email: string, pw: string) => Res
+  resetPassword: (email: string, pw: string) => Res
+  logout: () => void
+  switchUser: (id: string) => void
+  createClass: (name: string, semester: string) => Klass
+  joinClass: (code: string) => Res & { klass?: Klass }
+  addFolder: (name: string) => Res
+  setClassFolder: (classId: string, folder: string | null) => void
+  postAnnouncement: (classId: string, a: { kind: Kind; text: string; deadline?: string; file?: FileRef }) => Res
+  createProject: (classId: string, p: { title: string; description: string; deadline: string; rubric: Rubric[]; attachments: FileRef[] }) => Res
+  updateClass: (classId: string, patch: Partial<Pick<Klass, 'name' | 'semester'>> & { teacherName?: string }) => Res
+  toggleLock: (classId: string) => void
+  resetCode: (classId: string) => void
+  setArchived: (classId: string, v: boolean) => void
+  removeMember: (classId: string, userId: string) => void
+  publishGroups: (classId: string, projectId: string, cfg: { method: Method; maxMembers: number; groups: { memberIds: string[]; leaderId?: string }[] }) => void
+  joinGroup: (classId: string, projectId: string, groupId: string) => Res
+  leaveGroup: (classId: string, projectId: string, groupId: string) => void
+  addLog: (classId: string, projectId: string, groupId: string, l: { date: string; text: string; attachment?: LogEntry['attachment'] }) => Res
+  addComment: (classId: string, projectId: string, groupId: string, logId: string, text: string) => Res
+  submitDeliverable: (classId: string, projectId: string, groupId: string, s: { kind: 'file' | 'link'; name: string; url?: string; size?: number }) => Res
+  saveGrade: (classId: string, projectId: string, groupId: string, scores: Record<string, number>, feedback: string, publish: boolean) => Res
+  readNotifs: () => void
+}
+
+const Ctx = createContext<Store>(null!)
+export const useStore = () => useContext(Ctx)
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<State>(() => ({
+    users: seedUsers(),
+    currentUserId: null,
+    classes: seedClasses(),
+    notifs: seedNotifs(),
+    folders: ['Semester 5', 'Semester 4'],
+    classFolders: {},
+    nav: { page: 'auth', authView: 'login', tab: 'beranda', ptab: 'ringkasan' },
+  }))
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const ref = useRef(state)
+  ref.current = state
+
+  const toast = useCallback((msg: string, kind: ToastItem['kind'] = 'success') => {
+    const id = uid('t')
+    setToasts((t) => [...t, { id, msg, kind }])
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3600)
+  }, [])
+  const dismissToast = useCallback((id: string) => setToasts((t) => t.filter((x) => x.id !== id)), [])
+
+  const set = (fn: (s: State) => State) => setState((s) => fn(s))
+  const cur = () => ref.current.currentUserId!
+  const nameOf = (id: string) => ref.current.users.find((u) => u.id === id)?.name ?? 'Pengguna'
+  const getClass = (id: string) => ref.current.classes.find((c) => c.id === id)!
+  const getProject = (cid: string, pid: string) => getClass(cid).projects.find((p) => p.id === pid)!
+
+  const patchClass = (cid: string, fn: (k: Klass) => Klass) =>
+    set((s) => ({ ...s, classes: s.classes.map((k) => (k.id === cid ? fn(k) : k)) }))
+  const patchProject = (cid: string, pid: string, fn: (p: Project) => Project) =>
+    patchClass(cid, (k) => ({ ...k, projects: k.projects.map((p) => (p.id === pid ? fn(p) : p)) }))
+  const patchGroup = (cid: string, pid: string, gid: string, fn: (g: Group) => Group) =>
+    patchProject(cid, pid, (p) => ({ ...p, groups: p.groups.map((g) => (g.id === gid ? fn(g) : g)) }))
+  const notify = (userIds: string[], text: string) => {
+    const at = new Date().toISOString()
+    const items: Notif[] = [...new Set(userIds)]
+      .filter((u) => u !== ref.current.currentUserId)
+      .map((u) => ({ id: uid('n'), userId: u, text, at, read: false }))
+    if (items.length) set((s) => ({ ...s, notifs: [...items, ...s.notifs] }))
+  }
+
+  const value: Store = {
+    state,
+    user: state.users.find((u) => u.id === state.currentUserId) ?? null,
+    userOf: (id) => state.users.find((u) => u.id === id),
+    nameOf: (id) => state.users.find((u) => u.id === id)?.name ?? 'Pengguna',
+    myClasses: state.currentUserId
+      ? state.classes.filter((k) => k.evaluatorIds.includes(state.currentUserId!) || k.memberIds.includes(state.currentUserId!))
+      : [],
+    roleIn: (k) => (state.currentUserId && k.evaluatorIds.includes(state.currentUserId) ? 'evaluator' : 'anggota'),
+    toasts,
+    toast,
+    dismissToast,
+
+    navigate: (n) => set((s) => ({ ...s, nav: { ...s.nav, ...n } })),
+
+    login: (email, pw) => {
+      const u = ref.current.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase())
+      if (!u) return fail('Akun dengan email tersebut tidak ditemukan.')
+      if (u.password !== pw) return fail('Kata sandi salah. Coba lagi.')
+      set((s) => ({ ...s, currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
+      toast(`Selamat datang kembali, ${u.name.split(' ')[0]}!`)
+      return ok
+    },
+    loginAs: (id) => {
+      set((s) => ({ ...s, currentUserId: id, nav: { ...s.nav, page: 'home' } }))
+      toast(`Masuk sebagai ${nameOf(id)}`)
+    },
+    register: (email, pw) => {
+      if (ref.current.users.some((x) => x.email.toLowerCase() === email.trim().toLowerCase()))
+        return fail('Email sudah terdaftar. Silakan masuk.')
+      const local = email.split('@')[0].replace(/[._-]+/g, ' ')
+      const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
+      const u: User = { id: uid('u'), name, email: email.trim(), password: pw }
+      set((s) => ({ ...s, users: [...s.users, u], currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
+      toast('Akun berhasil dibuat. Selamat datang!')
+      return ok
+    },
+    resetPassword: (email, pw) => {
+      const u = ref.current.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase())
+      if (!u) return fail('Email tidak ditemukan.')
+      set((s) => ({ ...s, users: s.users.map((x) => (x.id === u.id ? { ...x, password: pw } : x)) }))
+      toast('Kata sandi berhasil diperbarui. Silakan masuk.')
+      return ok
+    },
+    logout: () => {
+      set((s) => ({ ...s, currentUserId: null, nav: { ...s.nav, page: 'auth', authView: 'login' } }))
+      toast('Anda telah keluar.', 'info')
+    },
+    switchUser: (id) => {
+      const s = ref.current
+      const k = s.nav.classId ? s.classes.find((c) => c.id === s.nav.classId) : undefined
+      const inClass = k && (k.evaluatorIds.includes(id) || k.memberIds.includes(id))
+      const isEval = k?.evaluatorIds.includes(id)
+      set((st) => ({
+        ...st,
+        currentUserId: id,
+        nav:
+          st.nav.page === 'class' && !inClass
+            ? { ...st.nav, page: 'home' }
+            : { ...st.nav, tab: st.nav.tab === 'pengaturan' && !isEval ? 'beranda' : st.nav.tab },
+      }))
+      toast(`Beralih ke ${nameOf(id)}`, 'info')
+    },
+
+    createClass: (name, semester) => {
+      const code = genCode(new Set(ref.current.classes.map((k) => k.code)))
+      const k: Klass = {
+        id: uid('c'), name, semester, code, locked: false, archived: false,
+        teacherId: cur(), evaluatorIds: [cur()], memberIds: [], announcements: [], projects: [],
+      }
+      set((s) => ({ ...s, classes: [k, ...s.classes] }))
+      toast(`Kelas "${name}" berhasil dibuat. Kode kelas: ${code}`)
+      return k
+    },
+    joinClass: (code) => {
+      const c = code.trim().toUpperCase()
+      if (c.length !== 6) return fail('Kode kelas harus terdiri dari 6 karakter.')
+      const k = ref.current.classes.find((x) => x.code === c)
+      if (!k) return fail('Kode kelas tidak ditemukan. Periksa kembali kode dari evaluator.')
+      if (k.archived) return fail('Kelas ini sudah diarsipkan dan tidak menerima anggota baru.')
+      if (k.evaluatorIds.includes(cur()) || k.memberIds.includes(cur())) return fail('Anda sudah tergabung di kelas ini.')
+      if (k.locked) return fail('Kode kelas sedang dikunci oleh evaluator.')
+      patchClass(k.id, (x) => ({ ...x, memberIds: [...x.memberIds, cur()] }))
+      notify(k.evaluatorIds, `${nameOf(cur())} bergabung ke kelas ${k.name}.`)
+      toast(`Berhasil bergabung ke kelas "${k.name}" sebagai Anggota.`)
+      return { ok: true, klass: k }
+    },
+    addFolder: (name) => {
+      const n = name.trim()
+      if (!n) return fail('Nama folder wajib diisi.')
+      if (ref.current.folders.some((f) => f.toLowerCase() === n.toLowerCase())) return fail('Folder sudah ada.')
+      set((s) => ({ ...s, folders: [...s.folders, n] }))
+      toast(`Folder "${n}" ditambahkan.`)
+      return ok
+    },
+
+    setClassFolder: (classId, folder) => {
+      const key = `${cur()}:${classId}`
+      set((s) => {
+        const next = { ...s.classFolders }
+        if (folder) next[key] = folder
+        else delete next[key]
+        return { ...s, classFolders: next }
+      })
+      toast(folder ? `Kelas dipindahkan ke folder "${folder}".` : 'Kelas dikembalikan ke folder bawaan.', 'info')
+    },
+
+    postAnnouncement: (classId, a) => {
+      if (!a.text.trim()) return fail('Deskripsi pengumuman wajib diisi.')
+      if (a.kind === 'Tugas' && !a.deadline) return fail('Tanggal tenggat wajib diisi untuk tipe Tugas.')
+      if (a.file && a.file.size > MAX_FILE) return fail('Ukuran file melebihi batas 25 MB.')
+      const item: Announcement = {
+        id: uid('a'), kind: a.kind, text: a.text.trim(), file: a.file,
+        deadline: a.kind === 'Tugas' ? new Date(`${a.deadline}T23:59:00`).toISOString() : undefined,
+        createdAt: new Date().toISOString(), fresh: true,
+      }
+      const k = getClass(classId)
+      patchClass(classId, (x) => ({ ...x, announcements: [item, ...x.announcements] }))
+      notify(k.memberIds, `Pengumuman baru di ${k.name}: ${item.text.slice(0, 60)}`)
+      toast('Pengumuman berhasil dipublikasikan.')
+      return ok
+    },
+    createProject: (classId, p) => {
+      const sum = p.rubric.reduce((a, r) => a + r.weight, 0)
+      if (!p.title.trim()) return fail('Judul project wajib diisi.')
+      if (!p.description.trim()) return fail('Deskripsi project wajib diisi.')
+      if (!p.deadline) return fail('Tenggat project wajib diisi.')
+      if (sum !== 100) return fail(`Total bobot rubrik harus 100% (saat ini ${sum}%).`)
+      const k = getClass(classId)
+      const proj: Project = {
+        id: uid('p'), title: p.title.trim(), description: p.description.trim(),
+        deadline: new Date(p.deadline).toISOString(), createdAt: new Date().toISOString(),
+        rubric: p.rubric, attachments: p.attachments, groupsPublished: false, maxMembers: 4, groups: [],
+      }
+      patchClass(classId, (x) => ({ ...x, projects: [proj, ...x.projects] }))
+      notify(k.memberIds, `Project baru di ${k.name}: ${proj.title}`)
+      toast(`Project "${proj.title}" berhasil dibuat.`)
+      return ok
+    },
+    updateClass: (classId, patch) => {
+      if (patch.name !== undefined && !patch.name.trim()) return fail('Nama kelas wajib diisi.')
+      if (patch.teacherName !== undefined && !patch.teacherName.trim()) return fail('Nama pengajar wajib diisi.')
+      patchClass(classId, (k) => ({ ...k, name: patch.name?.trim() ?? k.name, semester: patch.semester ?? k.semester }))
+      if (patch.teacherName)
+        set((s) => ({ ...s, users: s.users.map((u) => (u.id === getClass(classId).teacherId ? { ...u, name: patch.teacherName!.trim() } : u)) }))
+      toast('Perubahan kelas berhasil disimpan.')
+      return ok
+    },
+    toggleLock: (classId) => {
+      const k = getClass(classId)
+      patchClass(classId, (x) => ({ ...x, locked: !x.locked }))
+      toast(k.locked ? 'Kode kelas dibuka. Anggota baru dapat bergabung.' : 'Kode kelas dikunci. Tidak ada anggota baru yang dapat bergabung.', 'info')
+    },
+    resetCode: (classId) => {
+      const code = genCode(new Set(ref.current.classes.map((k) => k.code)))
+      patchClass(classId, (x) => ({ ...x, code }))
+      toast(`Kode kelas diatur ulang menjadi ${code}.`)
+    },
+    setArchived: (classId, v) => {
+      patchClass(classId, (x) => ({ ...x, archived: v }))
+      toast(v ? 'Kelas berhasil diarsipkan.' : 'Kelas diaktifkan kembali.', 'info')
+    },
+    removeMember: (classId, userId) => {
+      patchClass(classId, (k) => ({
+        ...k,
+        memberIds: k.memberIds.filter((m) => m !== userId),
+        projects: k.projects.map((p) => ({
+          ...p,
+          groups: p.groups.map((g) => ({
+            ...g,
+            memberIds: g.memberIds.filter((m) => m !== userId),
+            leaderId: g.leaderId === userId ? g.memberIds.find((m) => m !== userId) : g.leaderId,
+          })),
+        })),
+      }))
+      toast(`${nameOf(userId)} dikeluarkan dari kelas.`, 'info')
+    },
+
+    publishGroups: (classId, projectId, cfg) => {
+      const p = getProject(classId, projectId)
+      const groups: Group[] = cfg.groups.map((g, i) => {
+        const old = p.groups[i]
+        const id = `${projectId}-g${i + 1}`
+        const leader = g.leaderId && g.memberIds.includes(g.leaderId) ? g.leaderId : g.memberIds[0]
+        return {
+          id, name: `Kelompok ${String(i + 1).padStart(2, '0')}`, memberIds: g.memberIds, leaderId: leader,
+          logs: old?.logs ?? [], submission: old?.submission, grade: old?.grade,
+        }
+      })
+      patchProject(classId, projectId, (x) => ({ ...x, groupsPublished: true, method: cfg.method, maxMembers: cfg.maxMembers, groups }))
+      const k = getClass(classId)
+      notify(k.memberIds, `Kelompok untuk project ${p.title} telah dipublikasikan${cfg.method === 'mandiri' ? '. Silakan pilih kelompok Anda.' : '.'}`)
+      toast('Kelompok berhasil dipublikasikan.')
+    },
+    joinGroup: (classId, projectId, groupId) => {
+      const p = getProject(classId, projectId)
+      if (p.groups.some((g) => g.memberIds.includes(cur()))) return fail('Anda sudah tergabung di sebuah kelompok.')
+      const g = p.groups.find((x) => x.id === groupId)!
+      if (g.memberIds.length >= p.maxMembers) return fail('Kelompok sudah penuh.')
+      patchGroup(classId, projectId, groupId, (x) => ({
+        ...x, memberIds: [...x.memberIds, cur()], leaderId: x.leaderId ?? cur(),
+      }))
+      toast(g.memberIds.length ? `Anda bergabung ke ${g.name}.` : `Anda bergabung ke ${g.name} sebagai Ketua Kelompok.`)
+      return ok
+    },
+    leaveGroup: (classId, projectId, groupId) => {
+      patchGroup(classId, projectId, groupId, (x) => {
+        const memberIds = x.memberIds.filter((m) => m !== cur())
+        return { ...x, memberIds, leaderId: x.leaderId === cur() ? memberIds[0] : x.leaderId }
+      })
+      toast('Anda keluar dari kelompok.', 'info')
+    },
+    addLog: (classId, projectId, groupId, l) => {
+      if (!l.date) return fail('Tanggal aktivitas wajib diisi.')
+      if (l.date > todayStr()) return fail('Tanggal aktivitas tidak boleh melewati hari ini.')
+      if (l.text.trim().length < 10) return fail('Deskripsi aktivitas minimal 10 karakter.')
+      const entry: LogEntry = { id: uid('l'), date: l.date, userId: cur(), text: l.text.trim(), attachment: l.attachment, createdAt: new Date().toISOString(), comments: [] }
+      patchGroup(classId, projectId, groupId, (g) => ({ ...g, logs: [entry, ...g.logs] }))
+      toast('Aktivitas tersimpan di logbook.')
+      return ok
+    },
+    addComment: (classId, projectId, groupId, logId, text) => {
+      if (!text.trim()) return fail('Komentar tidak boleh kosong.')
+      const g = getProject(classId, projectId).groups.find((x) => x.id === groupId)!
+      patchGroup(classId, projectId, groupId, (x) => ({
+        ...x, logs: x.logs.map((l) => (l.id === logId ? { ...l, comments: [...l.comments, { id: uid('c'), userId: cur(), text: text.trim(), at: new Date().toISOString() }] } : l)),
+      }))
+      notify(g.memberIds, `Evaluator mengomentari logbook ${g.name}.`)
+      toast('Komentar terkirim.')
+      return ok
+    },
+    submitDeliverable: (classId, projectId, groupId, s) => {
+      const p = getProject(classId, projectId)
+      const g = p.groups.find((x) => x.id === groupId)!
+      if (g.grade?.published) return fail('Nilai sudah dipublikasikan. Pengumpulan tidak dapat diubah.')
+      if (s.size && s.size > MAX_FILE) return fail('Ukuran file melebihi batas 50 MB.')
+      const onTime = Date.now() <= new Date(p.deadline).getTime()
+      patchGroup(classId, projectId, groupId, (x) => ({ ...x, submission: { ...s, at: new Date().toISOString(), onTime, submittedBy: cur() } }))
+      notify(getClass(classId).evaluatorIds, `${g.name} mengumpulkan hasil project ${p.title} (${onTime ? 'tepat waktu' : 'terlambat'}).`)
+      toast(onTime ? 'Hasil project terkirim: Terkumpul tepat waktu.' : 'Hasil project terkirim: Terlambat.', onTime ? 'success' : 'info')
+      return ok
+    },
+    saveGrade: (classId, projectId, groupId, scores, feedback, publish) => {
+      const p = getProject(classId, projectId)
+      const g = p.groups.find((x) => x.id === groupId)!
+      for (const r of p.rubric) {
+        const v = scores[r.id]
+        if (v === undefined || Number.isNaN(v) || v < 0 || v > 100) return fail(`Nilai "${r.label}" harus berupa angka 0–100.`)
+      }
+      if (publish && !feedback.trim()) return fail('Umpan balik wajib diisi sebelum nilai dipublikasikan.')
+      const total = calcTotal(scores, p.rubric)
+      patchGroup(classId, projectId, groupId, (x) => ({
+        ...x, grade: { scores, total, feedback: feedback.trim(), published: publish, publishedAt: publish ? new Date().toISOString() : x.grade?.publishedAt },
+      }))
+      if (publish) notify(g.memberIds, `Nilai ${p.title} telah dipublikasikan: ${total}.`)
+      toast(publish ? `Nilai ${total} dipublikasikan untuk ${g.name}.` : 'Draf nilai tersimpan.')
+      return ok
+    },
+    readNotifs: () => set((s) => ({ ...s, notifs: s.notifs.map((n) => (n.userId === s.currentUserId ? { ...n, read: true } : n)) })),
+  }
+  void DEFAULT_RUBRIC; void DARREN; void WARGI
+  const memo = useMemo(() => value, [state, toasts]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <Ctx.Provider value={memo}>{children}</Ctx.Provider>
+}
+
+export function useClassCtx() {
+  const s = useStore()
+  const klass = s.state.classes.find((k) => k.id === s.state.nav.classId)!
+  const role = s.roleIn(klass)
+  return { ...s, klass, role, isEval: role === 'evaluator' }
+}
