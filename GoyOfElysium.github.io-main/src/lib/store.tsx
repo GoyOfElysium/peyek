@@ -66,6 +66,26 @@ interface Store {
 const Ctx = createContext<Store>(null!)
 export const useStore = () => useContext(Ctx)
 
+const NAV_STORAGE_KEY = 'peyek_nav_state'
+
+const loadSavedNav = (fallback: Nav): Nav => {
+  try {
+    const raw = window.sessionStorage.getItem(NAV_STORAGE_KEY)
+    if (!raw) return fallback
+    return { ...fallback, ...(JSON.parse(raw) as Partial<Nav>) }
+  } catch {
+    return fallback
+  }
+}
+
+const saveNav = (nav: Nav) => {
+  try {
+    window.sessionStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(nav))
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+}
+
 const saveClassToDb = (k: Klass) => {
   supabase
     .from('classes')
@@ -92,7 +112,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     notifs: seedNotifs(),
     folders: ['Semester 5', 'Semester 4'],
     classFolders: {},
-    nav: { page: 'auth', authView: 'login', tab: 'beranda', ptab: 'ringkasan' },
+    nav: loadSavedNav({ page: 'auth', authView: 'login', tab: 'beranda', ptab: 'ringkasan' }),
   }))
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const ref = useRef(state)
@@ -135,11 +155,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setState((s) => {
         const exists = s.users.some((u) => u.id === sbUser.id)
         const users = exists ? s.users : [...s.users, { id: sbUser.id, name, email, password: '' }]
+        const nextNav =
+          s.nav.page === 'auth'
+            ? s.nav.classId
+              ? { ...s.nav, page: 'class' as const }
+              : { ...s.nav, page: 'home' as const }
+            : s.nav
+        saveNav(nextNav)
         return {
           ...s,
           users,
           currentUserId: sbUser.id,
-          nav: s.nav.page === 'auth' ? { ...s.nav, page: 'home' } : s.nav,
+          nav: nextNav,
         }
       })
     }
@@ -203,7 +230,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     toast,
     dismissToast,
 
-    navigate: (n) => set((s) => ({ ...s, nav: { ...s.nav, ...n } })),
+    navigate: (n) =>
+      set((s) => {
+        const nextNav = { ...s.nav, ...n }
+        saveNav(nextNav)
+        return { ...s, nav: nextNav }
+      }),
 
     login: async (email, pw) => {
       const cleanEmail = email.trim().toLowerCase()
@@ -215,7 +247,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((s) => {
           const exists = s.users.some((x) => x.id === data.user!.id)
           const users = exists ? s.users : [...s.users, { id: data.user!.id, name, email: cleanEmail, password: '' }]
-          return { ...s, users, currentUserId: data.user!.id, nav: { ...s.nav, page: 'home' } }
+          const nextNav = { ...s.nav, page: 'home' as const }
+          saveNav(nextNav)
+          return { ...s, users, currentUserId: data.user!.id, nav: nextNav }
         })
         toast(`Selamat datang kembali, ${name.split(' ')[0]}!`)
         return ok
@@ -223,7 +257,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const u = ref.current.users.find((x) => x.email.toLowerCase() === cleanEmail)
       if (u && u.password === pw) {
-        set((s) => ({ ...s, currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
+        set((s) => {
+          const nextNav = { ...s.nav, page: 'home' as const }
+          saveNav(nextNav)
+          return { ...s, currentUserId: u.id, nav: nextNav }
+        })
         toast(`Selamat datang kembali, ${u.name.split(' ')[0]}!`)
         return ok
       }
@@ -231,7 +269,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     loginAs: (id) => {
-      set((s) => ({ ...s, currentUserId: id, nav: { ...s.nav, page: 'home' } }))
+      set((s) => {
+        const nextNav = { ...s.nav, page: 'home' as const }
+        saveNav(nextNav)
+        return { ...s, currentUserId: id, nav: nextNav }
+      })
       toast(`Masuk sebagai ${nameOf(id)}`)
     },
 
@@ -245,7 +287,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const name = local.replace(/\b\w/g, (c) => c.toUpperCase())
       saveProfileToDb(data.user.id, name, cleanEmail)
       const u: User = { id: data.user.id, name, email: cleanEmail, password: '' }
-      set((s) => ({ ...s, users: [...s.users, u], currentUserId: u.id, nav: { ...s.nav, page: 'home' } }))
+      set((s) => {
+        const nextNav = { ...s.nav, page: 'home' as const }
+        saveNav(nextNav)
+        return { ...s, users: [...s.users, u], currentUserId: u.id, nav: nextNav }
+      })
       toast('Akun berhasil dibuat di Supabase. Selamat datang!')
       return ok
     },
@@ -259,6 +305,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     logout: () => {
       supabase.auth.signOut()
+      window.sessionStorage.removeItem(NAV_STORAGE_KEY)
       set((s) => ({ ...s, currentUserId: null, nav: { ...s.nav, page: 'auth', authView: 'login' } }))
       toast('Anda telah keluar.', 'info')
     },
@@ -268,14 +315,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const k = s.nav.classId ? s.classes.find((c) => c.id === s.nav.classId) : undefined
       const inClass = k && (k.evaluatorIds.includes(id) || k.memberIds.includes(id))
       const isEval = k?.evaluatorIds.includes(id)
-      set((st) => ({
-        ...st,
-        currentUserId: id,
-        nav:
+      set((st) => {
+        const nextNav =
           st.nav.page === 'class' && !inClass
-            ? { ...st.nav, page: 'home' }
-            : { ...st.nav, tab: st.nav.tab === 'pengaturan' && !isEval ? 'beranda' : st.nav.tab },
-      }))
+            ? { ...st.nav, page: 'home' as const }
+            : { ...st.nav, tab: st.nav.tab === 'pengaturan' && !isEval ? ('beranda' as const) : st.nav.tab }
+        saveNav(nextNav)
+        return { ...st, currentUserId: id, nav: nextNav }
+      })
       toast(`Beralih ke ${nameOf(id)}`, 'info')
     },
 
