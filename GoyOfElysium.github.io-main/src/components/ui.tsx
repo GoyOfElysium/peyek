@@ -168,7 +168,14 @@ export function FileDrop({ file, onChange, hint = 'PDF, JPG, PNG, DOCX, PPTX · 
             toast(`"${f.name}" berukuran ${fmtSize(f.size)}. Maksimal 25 MB.`, 'error')
             return
           }
-          onChange({ name: f.name, size: f.size, url: URL.createObjectURL(f), type: f.type })
+          const reader = new FileReader()
+          reader.onload = () => {
+            onChange({ name: f.name, size: f.size, url: String(reader.result ?? ''), type: f.type })
+          }
+          reader.onerror = () => {
+            toast(`Gagal membaca file "${f.name}".`, 'error')
+          }
+          reader.readAsDataURL(f)
         }}
       />
       {file ? (
