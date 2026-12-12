@@ -104,6 +104,35 @@ const saveProfileToDb = (id: string, name: string, email: string) => {
     })
 }
 
+const saveNotifsToDb = (items: Notif[]) => {
+  if (!items.length) return
+  supabase
+    .from('notifications')
+    .upsert(
+      items.map((n) => ({
+        id: n.id,
+        user_id: n.userId,
+        text: n.text,
+        at: n.at,
+        read: n.read,
+      })),
+    )
+    .then(({ error }) => {
+      if (error) console.error('Gagal simpan notifikasi ke Supabase:', error)
+    })
+}
+
+const markNotifsReadInDb = (userId: string) => {
+  supabase
+    .from('notifications')
+    .update({ read: true })
+    .eq('user_id', userId)
+    .eq('read', false)
+    .then(({ error }) => {
+      if (error) console.error('Gagal perbarui status notifikasi di Supabase:', error)
+    })
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>(() => ({
     users: seedUsers(),
@@ -120,9 +149,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const loadFromDb = async () => {
-      const [{ data: dbClasses }, { data: dbProfiles }] = await Promise.all([
+      const [{ data: dbClasses }, { data: dbProfiles }, { data: dbNotifs }] = await Promise.all([
         supabase.from('classes').select('data'),
         supabase.from('profiles').select('id, name, email'),
+        supabase.from('notifications').select('id, user_id, text, at, read').order('at', { ascending: false }),
       ])
       setState((s) => {
         let nextUsers = s.users
@@ -142,7 +172,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           nextClasses = Array.from(map.values())
         }
-        return { ...s, users: nextUsers, classes: nextClasses }
+        let nextNotifs = s.notifs
+        if (dbNotifs?.length) {
+          const map = new Map(s.notifs.map((n) => [n.id, n]))
+          for (const row of dbNotifs) {
+            map.set(row.id, {
+              id: row.id,
+              userId: row.user_id,
+              text: row.text,
+              at: row.at,
+              read: row.read,
+            })
+          }
+          nextNotifs = Array.from(map.values()).sort(
+            (a, b) => new Date(b.at).getTime() - new Date(a.at).getTime(),
+          )
+        }
+        return { ...s, users: nextUsers, classes: nextClasses, notifs: nextNotifs }
       })
     }
 
@@ -214,7 +260,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const items: Notif[] = [...new Set(userIds)]
       .filter((u) => u !== ref.current.currentUserId)
       .map((u) => ({ id: uid('n'), userId: u, text, at, read: false }))
-    if (items.length) set((s) => ({ ...s, notifs: [...items, ...s.notifs] }))
+    if (items.length) {
+      saveNotifsToDb(items)
+      set((s) => ({ ...s, notifs: [...items, ...s.notifs] }))
+    }
   }
 
   const value: Store = {
@@ -381,7 +430,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const k = getClass(classId)
       patchClass(classId, (x) => ({ ...x, announcements: [item, ...x.announcements] }))
-      notify(k.memberIds, `Pengumuman baru di ${k.name}: ${item.text.slice(0, 60)}`)
+      notify(k.memberIds, `${a.kind} baru di ${k.name}: ${item.text.slice(0, 60)}`)
       toast('Pengumuman berhasil dipublikasikan.')
       return ok
     },
@@ -521,7 +570,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast(publish ? `Nilai ${total} dipublikasikan untuk ${g.name}.` : 'Draf nilai tersimpan.')
       return ok
     },
-    readNotifs: () => set((s) => ({ ...s, notifs: s.notifs.map((n) => (n.userId === s.currentUserId ? { ...n, read: true } : n)) })),
+    readNotifs: () => {
+      const uidCur = ref.current.currentUserId
+      if (uidCur) markNotifsReadInDb(uidCur)
+      set((s) => ({ ...s, notifs: s.notifs.map((n) => (n.userId === s.currentUserId ? { ...n, read: true } : n)) }))
+    },
   }
   void DEFAULT_RUBRIC; void DARREN; void WARGI
   const memo = useMemo(() => value, [state, toasts]) // eslint-disable-line react-hooks/exhaustive-deps
