@@ -89,6 +89,7 @@ export interface Klass {
   memberIds: string[]
   announcements: Announcement[]
   projects: Project[]
+  notifs?: Notif[]
 }
 export interface Notif {
   id: string

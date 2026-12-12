@@ -38,20 +38,27 @@ export function DemoBar() {
 }
 
 export function NotifBell({ compact }: { compact?: boolean }) {
-  const { state, user, readNotifs } = useStore()
+  const { state, user, readNotifs, refreshData } = useStore()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  const mine = state.notifs.filter((n) => n.userId === user?.id)
-  const unread = mine.filter((n) => !n.read).length
+  const mine = state.notifs.filter((n) => n.userId === user?.id && !n.read)
+  const unread = mine.length
   useEffect(() => {
     if (!open) return
     const h = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
     document.addEventListener('mousedown', h)
     return () => document.removeEventListener('mousedown', h)
   }, [open])
+  const toggleOpen = () => {
+    setOpen((o) => {
+      const next = !o
+      if (next) void refreshData()
+      return next
+    })
+  }
   return (
     <div className="relative" ref={ref}>
-      <button onClick={() => setOpen((o) => !o)} aria-label="Notifikasi" className={`relative flex items-center gap-2 border border-[#65748c] text-ink-2 transition hover:bg-white ${compact ? 'h-10 w-10 justify-center rounded-full' : 'h-10 rounded-[20px] px-4 text-[13px] font-medium'}`}>
+      <button onClick={toggleOpen} aria-label="Notifikasi" className={`relative flex items-center gap-2 border border-[#65748c] text-ink-2 transition hover:bg-white ${compact ? 'h-10 w-10 justify-center rounded-full' : 'h-10 rounded-[20px] px-4 text-[13px] font-medium'}`}>
         <Icon n="bell" s={17} />
         {!compact && 'Notifikasi'}
         {unread > 0 && <span className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-orange px-1 text-[10px] font-bold text-white">{unread}</span>}
@@ -60,13 +67,15 @@ export function NotifBell({ compact }: { compact?: boolean }) {
         <div className="anim-pop absolute right-0 top-12 z-50 w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-line bg-white shadow-xl">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <p className="text-sm font-bold text-navy">Notifikasi</p>
-            <button onClick={readNotifs} className="text-xs font-semibold text-blue hover:underline">Tandai semua dibaca</button>
+            {mine.length > 0 && (
+              <button onClick={readNotifs} className="text-xs font-semibold text-blue hover:underline">Tandai semua dibaca</button>
+            )}
           </div>
           <ul className="max-h-80 overflow-y-auto">
             {mine.length === 0 && <li className="px-4 py-8 text-center text-sm text-muted">Belum ada notifikasi.</li>}
             {mine.map((n) => (
-              <li key={n.id} className={`flex gap-3 border-b border-line/60 px-4 py-3 last:border-0 ${n.read ? '' : 'bg-blue-soft/60'}`}>
-                <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.read ? 'bg-line' : 'bg-orange'}`} />
+              <li key={n.id} className="flex gap-3 border-b border-line/60 bg-blue-soft/60 px-4 py-3 last:border-0">
+                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-orange" />
                 <div>
                   <p className="text-[13px] leading-snug text-ink-2">{n.text}</p>
                   <p className="mt-0.5 text-[11px] text-muted">{timeAgo(n.at)}</p>

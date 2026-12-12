@@ -61,12 +61,47 @@ interface Store {
   submitDeliverable: (classId: string, projectId: string, groupId: string, s: { kind: 'file' | 'link'; name: string; url?: string; size?: number }) => Res
   saveGrade: (classId: string, projectId: string, groupId: string, scores: Record<string, number>, feedback: string, publish: boolean) => Res
   readNotifs: () => void
+  refreshData: () => Promise<void>
 }
 
 const Ctx = createContext<Store>(null!)
 export const useStore = () => useContext(Ctx)
 
 const NAV_STORAGE_KEY = 'peyek_nav_state'
+const READ_NOTIFS_KEY = 'peyek_read_notifs'
+
+const loadReadNotifIds = (): Set<string> => {
+  try {
+    const raw = window.localStorage.getItem(READ_NOTIFS_KEY)
+    if (!raw) return new Set()
+    return new Set(JSON.parse(raw) as string[])
+  } catch {
+    return new Set()
+  }
+}
+
+const saveReadNotifIds = (ids: Set<string>) => {
+  try {
+    window.localStorage.setItem(READ_NOTIFS_KEY, JSON.stringify(Array.from(ids)))
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+}
+
+const mergeNotifsFromClasses = (existing: Notif[], classes: Klass[]): Notif[] => {
+  const readIds = loadReadNotifIds()
+  const map = new Map<string, Notif>()
+  for (const n of existing) {
+    map.set(n.id, { ...n, read: n.read || readIds.has(n.id) })
+  }
+  for (const k of classes) {
+    for (const n of k.notifs ?? []) {
+      const prev = map.get(n.id)
+      map.set(n.id, { ...n, read: n.read || Boolean(prev?.read) || readIds.has(n.id) })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+}
 
 const loadSavedNav = (fallback: Nav): Nav => {
   try {
@@ -147,51 +182,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const ref = useRef(state)
   ref.current = state
 
-  useEffect(() => {
-    const loadFromDb = async () => {
-      const [{ data: dbClasses }, { data: dbProfiles }, { data: dbNotifs }] = await Promise.all([
-        supabase.from('classes').select('data'),
-        supabase.from('profiles').select('id, name, email'),
-        supabase.from('notifications').select('id, user_id, text, at, read').order('at', { ascending: false }),
-      ])
-      setState((s) => {
-        let nextUsers = s.users
-        if (dbProfiles?.length) {
-          const map = new Map(s.users.map((u) => [u.id, u]))
-          for (const p of dbProfiles) {
-            if (!map.has(p.id)) map.set(p.id, { id: p.id, name: p.name, email: p.email, password: '' })
-          }
-          nextUsers = Array.from(map.values())
+  const loadFromDb = useCallback(async () => {
+    const [{ data: dbClasses }, { data: dbProfiles }, { data: dbNotifs }] = await Promise.all([
+      supabase.from('classes').select('data'),
+      supabase.from('profiles').select('id, name, email'),
+      supabase.from('notifications').select('id, user_id, text, at, read').order('at', { ascending: false }),
+    ])
+    setState((s) => {
+      let nextUsers = s.users
+      if (dbProfiles?.length) {
+        const map = new Map(s.users.map((u) => [u.id, u]))
+        for (const p of dbProfiles) {
+          if (!map.has(p.id)) map.set(p.id, { id: p.id, name: p.name, email: p.email, password: '' })
         }
-        let nextClasses = s.classes
-        if (dbClasses?.length) {
-          const map = new Map(s.classes.map((c) => [c.id, c]))
-          for (const row of dbClasses) {
-            const k = row.data as Klass
-            if (k?.id) map.set(k.id, k)
-          }
-          nextClasses = Array.from(map.values())
+        nextUsers = Array.from(map.values())
+      }
+      let nextClasses = s.classes
+      if (dbClasses?.length) {
+        const map = new Map(s.classes.map((c) => [c.id, c]))
+        for (const row of dbClasses) {
+          const k = row.data as Klass
+          if (k?.id) map.set(k.id, k)
         }
-        let nextNotifs = s.notifs
-        if (dbNotifs?.length) {
-          const map = new Map(s.notifs.map((n) => [n.id, n]))
-          for (const row of dbNotifs) {
-            map.set(row.id, {
-              id: row.id,
-              userId: row.user_id,
-              text: row.text,
-              at: row.at,
-              read: row.read,
-            })
-          }
-          nextNotifs = Array.from(map.values()).sort(
-            (a, b) => new Date(b.at).getTime() - new Date(a.at).getTime(),
-          )
+        nextClasses = Array.from(map.values())
+      }
+      let nextNotifs = s.notifs
+      if (dbNotifs?.length) {
+        const map = new Map(s.notifs.map((n) => [n.id, n]))
+        for (const row of dbNotifs) {
+          map.set(row.id, {
+            id: row.id,
+            userId: row.user_id,
+            text: row.text,
+            at: row.at,
+            read: row.read,
+          })
         }
-        return { ...s, users: nextUsers, classes: nextClasses, notifs: nextNotifs }
-      })
-    }
+        nextNotifs = Array.from(map.values())
+      }
+      nextNotifs = mergeNotifsFromClasses(nextNotifs, nextClasses)
+      return { ...s, users: nextUsers, classes: nextClasses, notifs: nextNotifs }
+    })
+  }, [])
 
+  useEffect(() => {
     const syncUser = (sbUser: { id: string; email?: string } | null) => {
       if (!sbUser) return
       const email = sbUser.email ?? ''
@@ -218,6 +252,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     loadFromDb()
+    const onFocus = () => loadFromDb()
+    window.addEventListener('focus', onFocus)
     supabase.auth.getSession().then(({ data }) => syncUser(data.session?.user ?? null))
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.user) {
@@ -225,8 +261,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         loadFromDb()
       }
     })
-    return () => listener.subscription.unsubscribe()
-  }, [])
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      listener.subscription.unsubscribe()
+    }
+  }, [loadFromDb])
 
   const toast = useCallback((msg: string, kind: ToastItem['kind'] = 'success') => {
     const id = uid('t')
@@ -255,13 +294,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     patchClass(cid, (k) => ({ ...k, projects: k.projects.map((p) => (p.id === pid ? fn(p) : p)) }))
   const patchGroup = (cid: string, pid: string, gid: string, fn: (g: Group) => Group) =>
     patchProject(cid, pid, (p) => ({ ...p, groups: p.groups.map((g) => (g.id === gid ? fn(g) : g)) }))
-  const notify = (userIds: string[], text: string) => {
+  const notify = (userIds: string[], text: string, classId?: string) => {
     const at = new Date().toISOString()
     const items: Notif[] = [...new Set(userIds)]
       .filter((u) => u !== ref.current.currentUserId)
       .map((u) => ({ id: uid('n'), userId: u, text, at, read: false }))
     if (items.length) {
       saveNotifsToDb(items)
+      if (classId) {
+        patchClass(classId, (k) => ({ ...k, notifs: [...items, ...(k.notifs ?? [])] }))
+      }
       set((s) => ({ ...s, notifs: [...items, ...s.notifs] }))
     }
   }
@@ -395,7 +437,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (k.evaluatorIds.includes(cur()) || k.memberIds.includes(cur())) return fail('Anda sudah tergabung di kelas ini.')
       if (k.locked) return fail('Kode kelas sedang dikunci oleh evaluator.')
       patchClass(k.id, (x) => ({ ...x, memberIds: [...x.memberIds, cur()] }))
-      notify(k.evaluatorIds, `${nameOf(cur())} bergabung ke kelas ${k.name}.`)
+      notify(k.evaluatorIds, `${nameOf(cur())} bergabung ke kelas ${k.name}.`, k.id)
       toast(`Berhasil bergabung ke kelas "${k.name}" sebagai Anggota.`)
       return { ok: true, klass: k }
     },
@@ -430,7 +472,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const k = getClass(classId)
       patchClass(classId, (x) => ({ ...x, announcements: [item, ...x.announcements] }))
-      notify(k.memberIds, `${a.kind} baru di ${k.name}: ${item.text.slice(0, 60)}`)
+      notify(k.memberIds, `${a.kind} baru di ${k.name}: ${item.text.slice(0, 60)}`, classId)
       toast('Pengumuman berhasil dipublikasikan.')
       return ok
     },
@@ -447,7 +489,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         rubric: p.rubric, attachments: p.attachments, groupsPublished: false, maxMembers: 4, groups: [],
       }
       patchClass(classId, (x) => ({ ...x, projects: [proj, ...x.projects] }))
-      notify(k.memberIds, `Project baru di ${k.name}: ${proj.title}`)
+      notify(k.memberIds, `Project baru di ${k.name}: ${proj.title}`, classId)
       toast(`Project "${proj.title}" berhasil dibuat.`)
       return ok
     },
@@ -503,7 +545,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       })
       patchProject(classId, projectId, (x) => ({ ...x, groupsPublished: true, method: cfg.method, maxMembers: cfg.maxMembers, groups }))
       const k = getClass(classId)
-      notify(k.memberIds, `Kelompok untuk project ${p.title} telah dipublikasikan${cfg.method === 'mandiri' ? '. Silakan pilih kelompok Anda.' : '.'}`)
+      notify(k.memberIds, `Kelompok untuk project ${p.title} telah dipublikasikan${cfg.method === 'mandiri' ? '. Silakan pilih kelompok Anda.' : '.'}`, classId)
       toast('Kelompok berhasil dipublikasikan.')
     },
     joinGroup: (classId, projectId, groupId) => {
@@ -539,7 +581,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       patchGroup(classId, projectId, groupId, (x) => ({
         ...x, logs: x.logs.map((l) => (l.id === logId ? { ...l, comments: [...l.comments, { id: uid('c'), userId: cur(), text: text.trim(), at: new Date().toISOString() }] } : l)),
       }))
-      notify(g.memberIds, `Evaluator mengomentari logbook ${g.name}.`)
+      notify(g.memberIds, `Evaluator mengomentari logbook ${g.name}.`, classId)
       toast('Komentar terkirim.')
       return ok
     },
@@ -550,7 +592,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (s.size && s.size > MAX_FILE) return fail('Ukuran file melebihi batas 50 MB.')
       const onTime = Date.now() <= new Date(p.deadline).getTime()
       patchGroup(classId, projectId, groupId, (x) => ({ ...x, submission: { ...s, at: new Date().toISOString(), onTime, submittedBy: cur() } }))
-      notify(getClass(classId).evaluatorIds, `${g.name} mengumpulkan hasil project ${p.title} (${onTime ? 'tepat waktu' : 'terlambat'}).`)
+      notify(getClass(classId).evaluatorIds, `${g.name} mengumpulkan hasil project ${p.title} (${onTime ? 'tepat waktu' : 'terlambat'}).`, classId)
       toast(onTime ? 'Hasil project terkirim: Terkumpul tepat waktu.' : 'Hasil project terkirim: Terlambat.', onTime ? 'success' : 'info')
       return ok
     },
@@ -566,15 +608,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       patchGroup(classId, projectId, groupId, (x) => ({
         ...x, grade: { scores, total, feedback: feedback.trim(), published: publish, publishedAt: publish ? new Date().toISOString() : x.grade?.publishedAt },
       }))
-      if (publish) notify(g.memberIds, `Nilai ${p.title} telah dipublikasikan: ${total}.`)
+      if (publish) notify(g.memberIds, `Nilai ${p.title} telah dipublikasikan: ${total}.`, classId)
       toast(publish ? `Nilai ${total} dipublikasikan untuk ${g.name}.` : 'Draf nilai tersimpan.')
       return ok
     },
     readNotifs: () => {
       const uidCur = ref.current.currentUserId
-      if (uidCur) markNotifsReadInDb(uidCur)
-      set((s) => ({ ...s, notifs: s.notifs.map((n) => (n.userId === s.currentUserId ? { ...n, read: true } : n)) }))
+      if (!uidCur) return
+      markNotifsReadInDb(uidCur)
+      const readIds = loadReadNotifIds()
+      for (const n of ref.current.notifs) {
+        if (n.userId === uidCur) readIds.add(n.id)
+      }
+      saveReadNotifIds(readIds)
+      set((s) => ({
+        ...s,
+        classes: s.classes.map((k) => {
+          if (!k.notifs?.some((n) => n.userId === uidCur && !n.read)) return k
+          const updated: Klass = {
+            ...k,
+            notifs: k.notifs.map((n) => (n.userId === uidCur ? { ...n, read: true } : n)),
+          }
+          saveClassToDb(updated)
+          return updated
+        }),
+        notifs: s.notifs.map((n) => (n.userId === uidCur ? { ...n, read: true } : n)),
+      }))
     },
+    refreshData: loadFromDb,
   }
   void DEFAULT_RUBRIC; void DARREN; void WARGI
   const memo = useMemo(() => value, [state, toasts]) // eslint-disable-line react-hooks/exhaustive-deps
