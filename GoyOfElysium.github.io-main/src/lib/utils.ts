@@ -76,14 +76,26 @@ export const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixe
 
 export function downloadMock(name: string, url?: string) {
   const a = document.createElement('a')
-  if (url) {
+  let revokeUrl: string | undefined
+  if (url?.startsWith('data:')) {
+    const [meta, b64] = url.split(',')
+    const mime = meta.match(/data:(.*?);/)?.[1] ?? 'application/octet-stream'
+    const bin = atob(b64 ?? '')
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const blob = new Blob([bytes], { type: mime })
+    revokeUrl = URL.createObjectURL(blob)
+    a.href = revokeUrl
+  } else if (url) {
     a.href = url
   } else {
     const blob = new Blob([`Berkas contoh: ${name}\nDibuat oleh prototipe SIPPEK.`], { type: 'text/plain' })
-    a.href = URL.createObjectURL(blob)
+    revokeUrl = URL.createObjectURL(blob)
+    a.href = revokeUrl
   }
   a.download = name
   document.body.appendChild(a)
   a.click()
   a.remove()
+  if (revokeUrl) setTimeout(() => URL.revokeObjectURL(revokeUrl!), 10_000)
 }
